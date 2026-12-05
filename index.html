@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MorseESP32 — Web Serial Morse Transceiver</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="brand">
+        <h1>MorseESP32 Transceiver</h1>
+        <p>Bidirectional ESP32 Morse Code &amp; Audio-Visual Signaling over Web Serial</p>
+      </div>
+      <div class="controls">
+        <button id="connectBtn" class="btn btn-primary" type="button">Connect ESP32</button>
+        <button id="disconnectBtn" class="btn btn-secondary" type="button" disabled>Disconnect</button>
+        <button id="testBtn" class="btn btn-secondary" type="button" disabled>Test Hardware</button>
+        <button id="muteBtn" class="btn btn-secondary" type="button" disabled>Mute Buzzer</button>
+        <span id="statusPill" class="status-pill status-disconnected">
+          <span class="dot"></span>
+          <span id="statusText">Disconnected</span>
+        </span>
+      </div>
+    </header>
+
+    <div id="browserWarning" class="banner-warning hidden">
+      Web Serial API is not supported in this browser. Open this page in <strong>Google Chrome</strong> or <strong>Microsoft Edge</strong> on desktop.
+    </div>
+
+    <!-- 4 Summary Metric Cards -->
+    <section class="kpi-grid">
+      <div class="kpi-card">
+        <span class="kpi-label">ESP32 State</span>
+        <strong id="kpiState" class="kpi-value">WAITING</strong>
+      </div>
+      <div class="kpi-card">
+        <span class="kpi-label">Active Signal</span>
+        <div class="signal-indicators">
+          <span id="ledGreen" class="led led-green" title="Green LED (Dot)">DOT</span>
+          <span id="ledRed" class="led led-red" title="Red LED (Dash)">DASH</span>
+        </div>
+      </div>
+      <div class="kpi-card">
+        <span class="kpi-label">Last Decoded Text</span>
+        <strong id="kpiDecoded" class="kpi-value mono-accent">--</strong>
+      </div>
+      <div class="kpi-card">
+        <span class="kpi-label">Transmissions</span>
+        <strong id="kpiCount" class="kpi-value">0</strong>
+      </div>
+    </section>
+
+    <!-- Main Two-Column Workspace -->
+    <main class="workspace-grid">
+      <!-- Left: Text -> Morse -->
+      <section class="panel">
+        <div class="panel-header">
+          <h2>Text &rarr; Morse Code</h2>
+          <span class="panel-hint">Green LED = Dot (.) &bull; Red LED = Dash (-) &bull; Both = Space</span>
+        </div>
+
+        <label class="field-label" for="plainInput">Plain Text Message</label>
+        <div class="input-row">
+          <input id="plainInput" type="text" value="HELLO JAVA" placeholder="Type message (A-Z, 0-9)..." autocomplete="off" />
+          <button id="encodeBtn" class="btn btn-primary" type="button" disabled>Send &amp; Transmit</button>
+        </div>
+
+        <label class="field-label" for="morseOut">ESP32 Generated Morse</label>
+        <div class="input-row">
+          <input id="morseOut" type="text" readonly placeholder="Connect ESP32 and transmit..." class="mono-field" />
+          <button id="copyMorseBtn" class="btn btn-secondary" type="button">Copy to Decoder</button>
+        </div>
+
+        <div class="tx-progress">
+          <span class="kpi-label">Live Character</span>
+          <span id="liveChar" class="live-char">--</span>
+        </div>
+      </section>
+
+      <!-- Right: Morse -> Text -->
+      <section class="panel">
+        <div class="panel-header">
+          <h2>Morse Code &rarr; Human-Readable Text</h2>
+          <span class="panel-hint">Decoded directly on ESP32-WROOM-32</span>
+        </div>
+
+        <label class="field-label" for="morseIn">Morse Input</label>
+        <div class="input-row">
+          <input id="morseIn" type="text" value=".... . .-.. .-.. --- / .-- --- .-. .-.. -.." placeholder="Use . - and spaces (/ for word)" class="mono-field" autocomplete="off" />
+          <button id="decodeBtn" class="btn btn-primary" type="button" disabled>Decode on ESP32</button>
+        </div>
+
+        <div class="tap-bar">
+          <button class="btn btn-chip" data-append="." type="button">Dot (.)</button>
+          <button class="btn btn-chip" data-append="-" type="button">Dash (-)</button>
+          <button class="btn btn-chip" data-append=" " type="button">Letter Space</button>
+          <button class="btn btn-chip" data-append=" / " type="button">Word ( / )</button>
+          <button id="clearMorseBtn" class="btn btn-chip" type="button">Clear</button>
+        </div>
+
+        <label class="field-label" for="decodedOut">Decoded Human-Readable Text</label>
+        <input id="decodedOut" type="text" readonly placeholder="Decoded text will appear here..." class="decoded-field" />
+      </section>
+    </main>
+
+    <!-- Bottom: Recent History & Live Serial Console -->
+    <section class="bottom-grid">
+      <div class="panel">
+        <div class="panel-header">
+          <h2>Recent Transmissions</h2>
+          <span class="panel-hint">Session history</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Mode</th>
+                <th>Input</th>
+                <th>Output</th>
+                <th>Time</th>
+              </tr>
+            </thead>
+            <tbody id="historyBody">
+              <tr class="empty-row">
+                <td colspan="4">Connect ESP32 to begin transmitting or decoding</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-header">
+          <h2>Live ESP32 Serial Console</h2>
+          <button id="clearLogBtn" class="btn btn-chip" type="button">Clear Log</button>
+        </div>
+        <pre id="serialLog" class="serial-log">Waiting for USB serial connection (115200 baud)...</pre>
+      </div>
+    </section>
+
+    <footer class="footer">
+      MorseESP32 Transceiver &bull; Direct ESP32-WROOM-32 USB Web Serial Interface
+    </footer>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
