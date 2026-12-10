@@ -1,5 +1,8 @@
 import com.fazecast.jSerialComm.SerialPort;
 
+import javax.sound.sampled.AudioFormat;
+import javax.sound.sampled.AudioSystem;
+import javax.sound.sampled.SourceDataLine;
 import javax.swing.*;
 import javax.swing.border.EmptyBorder;
 import javax.swing.border.TitledBorder;
@@ -8,19 +11,45 @@ import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
+import java.util.Map;
 
 /**
  * MorseESP32App — Java Swing Desktop Interface for ESP32 Bidirectional Morse Translator.
  *
- * Connects to the ESP32-WROOM-32 over USB Serial (115200 baud) using jSerialComm:
- *  - Text -> ESP32 Morse Encoder (blinks Red LED & beeps Passive Buzzer)
- *  - Morse -> ESP32 Decoder (converts dots/dashes back to human-readable text)
+ * Supports:
+ *  1. Hardware Mode: Connects to ESP32-WROOM-32 over USB Serial (115200 baud) via jSerialComm.
+ *  2. Software Demo Mode: Runs full Morse encoding/decoding + synthesized buzzer tones in software
+ *     when no physical ESP32 board is connected.
  */
 public class MorseESP32App extends JFrame {
+
+    private static final Map<Character, String> MORSE_TABLE = new HashMap<>();
+    private static final Map<String, Character> REVERSE_MORSE = new HashMap<>();
+
+    static {
+        String[][] entries = {
+            {"A", ".-"}, {"B", "-..."}, {"C", "-.-."}, {"D", "-.."},
+            {"E", "."}, {"F", "..-."}, {"G", "--."}, {"H", "...."},
+            {"I", ".."}, {"J", ".---"}, {"K", "-.-"}, {"L", ".-.."},
+            {"M", "--"}, {"N", "-."}, {"O", "---"}, {"P", ".--."},
+            {"Q", "--.-"}, {"R", ".-."}, {"S", "..."}, {"T", "-"},
+            {"U", "..-"}, {"V", "...-"}, {"W", ".--"}, {"X", "-..-"},
+            {"Y", "-.--"}, {"Z", "--.."},
+            {"0", "-----"}, {"1", ".----"}, {"2", "..---"}, {"3", "...--"},
+            {"4", "....-"}, {"5", "....."}, {"6", "-...."}, {"7", "--..."},
+            {"8", "---.."}, {"9", "----."}
+        };
+        for (String[] e : entries) {
+            MORSE_TABLE.put(e[0].charAt(0), e[1]);
+            REVERSE_MORSE.put(e[1], e[0].charAt(0));
+        }
+    }
 
     private JComboBox<String> portCombo;
     private JButton refreshBtn;
     private JButton connectBtn;
+    private JButton demoBtn;
     private JButton testBtn;
     private JButton muteBtn;
     private JLabel statusLabel;
@@ -39,14 +68,16 @@ public class MorseESP32App extends JFrame {
     private SerialPort activePort;
     private OutputStream serialOut;
     private volatile boolean reading = false;
-    private boolean muted = false;
+    private volatile boolean demoMode = false;
+    private volatile int demoToken = 0;
+    private volatile boolean muted = false;
 
     public MorseESP32App() {
         super("MorseESP32 — Java & ESP32 Bidirectional Morse Translator");
         initUI();
         refreshPorts();
         setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
-        setSize(760, 600);
+        setSize(820, 610);
         setLocationRelativeTo(null);
     }
 
@@ -60,9 +91,10 @@ public class MorseESP32App extends JFrame {
         topBar.setBorder(new TitledBorder("1. ESP32 Serial Connection (115200 baud)"));
 
         portCombo = new JComboBox<>();
-        portCombo.setPreferredSize(new Dimension(130, 28));
+        portCombo.setPreferredSize(new Dimension(115, 28));
         refreshBtn = new JButton("Refresh");
         connectBtn = new JButton("Connect");
+        demoBtn = new JButton("Demo Mode (No Board)");
         testBtn = new JButton("Test Hardware");
         muteBtn = new JButton("Mute Buzzer");
         statusLabel = new JLabel("Disconnected");
@@ -76,9 +108,10 @@ public class MorseESP32App extends JFrame {
         topBar.add(portCombo);
         topBar.add(refreshBtn);
         topBar.add(connectBtn);
+        topBar.add(demoBtn);
         topBar.add(testBtn);
         topBar.add(muteBtn);
-        topBar.add(Box.createHorizontalStrut(8));
+        topBar.add(Box.createHorizontalStrut(6));
         topBar.add(statusLabel);
 
         root.add(topBar, BorderLayout.NORTH);
@@ -86,7 +119,6 @@ public class MorseESP32App extends JFrame {
         // --- Center Panel: Encode + Decode ---
         JPanel centerPanel = new JPanel(new GridLayout(2, 1, 10, 10));
 
-        // Panel A: Text -> Morse
         JPanel encodePanel = new JPanel(new GridBagLayout());
         encodePanel.setBorder(new TitledBorder("2. Text -> Morse Code (Green LED = Dot, Red LED = Dash)"));
         GridBagConstraints c = new GridBagConstraints();
@@ -119,7 +151,6 @@ public class MorseESP32App extends JFrame {
 
         centerPanel.add(encodePanel);
 
-        // Panel B: Morse -> Human-Readable Text
         JPanel decodePanel = new JPanel(new GridBagLayout());
         decodePanel.setBorder(new TitledBorder("3. Morse Code -> Human-Readable Text (Decoded by ESP32)"));
 
@@ -176,6 +207,7 @@ public class MorseESP32App extends JFrame {
         // --- Event Listeners ---
         refreshBtn.addActionListener(e -> refreshPorts());
         connectBtn.addActionListener(e -> toggleConnection());
+        demoBtn.addActionListener(e -> startDemoMode());
         testBtn.addActionListener(e -> sendCommand("TEST"));
         muteBtn.addActionListener(e -> {
             muted = !muted;
@@ -233,17 +265,26 @@ public class MorseESP32App extends JFrame {
     }
 
     private void toggleConnection() {
-        if (activePort != null && activePort.isOpen()) {
+        if (demoMode || (activePort != null && activePort.isOpen())) {
             disconnect();
         } else {
             connect();
         }
     }
 
+    private void startDemoMode() {
+        demoMode = true;
+        demoToken++;
+        setConnectedUI(true, "Demo Mode (Software)");
+        appendLog("[SIM] Software ESP32 Simulator started (no physical board required).");
+        handleEsp32Line("READY:ESP32_MORSE_BRIDGE");
+        sendCommand("PING");
+    }
+
     private void connect() {
         String portName = (String) portCombo.getSelectedItem();
         if (portName == null || portName.isEmpty()) {
-            appendLog("[GUI] No COM port selected.");
+            appendLog("[GUI] No COM port selected. Use 'Demo Mode (No Board)' to run in software.");
             return;
         }
 
@@ -255,14 +296,14 @@ public class MorseESP32App extends JFrame {
         sp.setComPortTimeouts(SerialPort.TIMEOUT_READ_SEMI_BLOCKING, 200, 0);
 
         if (!sp.openPort()) {
-            appendLog("[ERROR] Failed to open " + portName + " (close Arduino Serial Monitor if open).");
+            appendLog("[ERROR] Failed to open " + portName + " (use Demo Mode if board is not connected).");
             return;
         }
 
-        // Prevent DTR/RTS from holding ESP32 in reset
         sp.clearDTR();
         sp.clearRTS();
 
+        demoMode = false;
         activePort = sp;
         serialOut = sp.getOutputStream();
         reading = true;
@@ -271,12 +312,14 @@ public class MorseESP32App extends JFrame {
         readerThread.setDaemon(true);
         readerThread.start();
 
-        setConnectedUI(true, portName);
+        setConnectedUI(true, "Connected (" + portName + ")");
         appendLog("[GUI] Connected to " + portName + " at 115200 baud.");
         sendCommand("PING");
     }
 
     private void disconnect() {
+        demoMode = false;
+        demoToken++;
         reading = false;
         if (activePort != null) {
             activePort.closePort();
@@ -287,19 +330,25 @@ public class MorseESP32App extends JFrame {
         appendLog("[GUI] Disconnected.");
     }
 
-    private void setConnectedUI(boolean connected, String portName) {
+    private void setConnectedUI(boolean connected, String label) {
         connectBtn.setText(connected ? "Disconnect" : "Connect");
         portCombo.setEnabled(!connected);
         refreshBtn.setEnabled(!connected);
+        demoBtn.setEnabled(!connected);
         testBtn.setEnabled(connected);
         muteBtn.setEnabled(connected);
         encodeBtn.setEnabled(connected);
         decodeBtn.setEnabled(connected);
-        statusLabel.setText(connected ? "Connected (" + portName + ")" : "Disconnected");
+        statusLabel.setText(connected ? label : "Disconnected");
         statusLabel.setForeground(connected ? new Color(20, 130, 50) : new Color(180, 40, 40));
     }
 
     private void sendCommand(String cmd) {
+        if (demoMode) {
+            appendLog(">> " + cmd);
+            runDemoCommand(cmd);
+            return;
+        }
         if (serialOut == null) return;
         try {
             byte[] bytes = (cmd + "\n").getBytes(StandardCharsets.UTF_8);
@@ -308,6 +357,106 @@ public class MorseESP32App extends JFrame {
             appendLog(">> " + cmd);
         } catch (Exception ex) {
             appendLog("[ERROR] Send failed: " + ex.getMessage());
+        }
+    }
+
+    private void runDemoCommand(String cmd) {
+        final int token = ++demoToken;
+        Thread worker = new Thread(() -> {
+            try {
+                if ("PING".equalsIgnoreCase(cmd)) {
+                    SwingUtilities.invokeLater(() -> handleEsp32Line("PONG:ESP32_MORSE_READY"));
+                } else if ("MUTE".equalsIgnoreCase(cmd)) {
+                    SwingUtilities.invokeLater(() -> handleEsp32Line("STATUS:MUTED"));
+                } else if ("UNMUTE".equalsIgnoreCase(cmd)) {
+                    SwingUtilities.invokeLater(() -> handleEsp32Line("STATUS:UNMUTED"));
+                } else if ("TEST".equalsIgnoreCase(cmd)) {
+                    for (int i = 0; i < 2 && demoMode && token == demoToken; i++) {
+                        playTone(2400, 120);
+                        Thread.sleep(120);
+                    }
+                    if (demoMode && token == demoToken) {
+                        SwingUtilities.invokeLater(() -> handleEsp32Line("STATUS:TEST_OK"));
+                    }
+                } else if (cmd.toUpperCase().startsWith("ENCODE ")) {
+                    String text = cmd.substring(7).trim().toUpperCase();
+                    StringBuilder morse = new StringBuilder();
+                    for (int i = 0; i < text.length(); i++) {
+                        char ch = text.charAt(i);
+                        if (ch == ' ') {
+                            if (morse.length() > 0 && !morse.toString().endsWith("/ ")) {
+                                morse.append("/ ");
+                            }
+                        } else if (MORSE_TABLE.containsKey(ch)) {
+                            morse.append(MORSE_TABLE.get(ch)).append(" ");
+                        }
+                    }
+                    final String morseStr = morse.toString().trim();
+                    SwingUtilities.invokeLater(() -> handleEsp32Line("MORSE:" + morseStr));
+
+                    for (int i = 0; i < text.length() && demoMode && token == demoToken; i++) {
+                        char ch = text.charAt(i);
+                        if (ch == ' ') {
+                            SwingUtilities.invokeLater(() -> handleEsp32Line("TX: / (SPACE)"));
+                            playTone(600, 260);
+                            Thread.sleep(350);
+                            continue;
+                        }
+                        String code = MORSE_TABLE.get(ch);
+                        if (code == null) continue;
+                        final String txMsg = "TX:" + ch + " (" + code + ")";
+                        SwingUtilities.invokeLater(() -> handleEsp32Line(txMsg));
+                        for (int j = 0; j < code.length() && demoMode && token == demoToken; j++) {
+                            boolean isDash = code.charAt(j) == '-';
+                            playTone(isDash ? 1800 : 2600, isDash ? 320 : 130);
+                            if (j + 1 < code.length()) Thread.sleep(110);
+                        }
+                        Thread.sleep(280);
+                    }
+                    if (demoMode && token == demoToken) {
+                        SwingUtilities.invokeLater(() -> handleEsp32Line("DONE:TX_COMPLETE"));
+                    }
+                } else if (cmd.toUpperCase().startsWith("DECODE ")) {
+                    String[] tokens = cmd.substring(7).trim().split("\\s+");
+                    StringBuilder decoded = new StringBuilder();
+                    for (String t : tokens) {
+                        if ("/".equals(t)) {
+                            decoded.append(" ");
+                        } else {
+                            decoded.append(REVERSE_MORSE.getOrDefault(t, '?'));
+                        }
+                    }
+                    final String res = decoded.toString();
+                    SwingUtilities.invokeLater(() -> handleEsp32Line("TEXT:" + res));
+                }
+            } catch (InterruptedException ignored) {
+            }
+        }, "Morse-Demo-Sim");
+        worker.setDaemon(true);
+        worker.start();
+    }
+
+    private void playTone(int hz, int durationMs) {
+        if (muted) {
+            try { Thread.sleep(durationMs); } catch (InterruptedException ignored) {}
+            return;
+        }
+        try {
+            float sampleRate = 16000f;
+            int numSamples = (int) (durationMs * sampleRate / 1000);
+            byte[] buf = new byte[numSamples];
+            for (int i = 0; i < numSamples; i++) {
+                double angle = 2.0 * Math.PI * i * hz / sampleRate;
+                buf[i] = (byte) (Math.sin(angle) * 45.0);
+            }
+            AudioFormat af = new AudioFormat(sampleRate, 8, 1, true, false);
+            try (SourceDataLine sdl = AudioSystem.getSourceDataLine(af)) {
+                sdl.open(af);
+                sdl.start();
+                sdl.write(buf, 0, buf.length);
+                sdl.drain();
+            }
+        } catch (Exception ignored) {
         }
     }
 
@@ -323,7 +472,6 @@ public class MorseESP32App extends JFrame {
 
                     SwingUtilities.invokeLater(() -> handleEsp32Line(trimmed));
                 } catch (Exception ignored) {
-                    // Semi-blocking read timeout; loop continues cleanly
                 }
             }
         } catch (Exception ex) {
